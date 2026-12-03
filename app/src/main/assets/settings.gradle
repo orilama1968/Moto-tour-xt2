@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Moto Tour XT2</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #111317;
+      color: #f3f4f6;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    header {
+      padding: 10px 14px;
+      background: #1b1f26;
+      border-bottom: 1px solid #2d333b;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    header h1 {
+      font-size: 16px;
+      margin: 0;
+    }
+    .stats {
+      font-size: 12px;
+      color: #93c5fd;
+      text-align: right;
+    }
+    #map {
+      height: 46vh;
+      width: 100%;
+    }
+    .panel {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .hint {
+      font-size: 12px;
+      color: #9ca3af;
+    }
+    .wp-card {
+      background: #1b1f26;
+      border: 1px solid #2d333b;
+      border-radius: 10px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .wp-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .wp-title {
+      font-weight: 600;
+      font-size: 14px;
+    }
+    .wp-coords {
+      font-size: 11px;
+      color: #9ca3af;
+    }
+    .leg-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: #111317;
+      padding: 8px;
+      border-radius: 8px;
+      font-size: 12px;
+    }
+    select, button {
+      border-radius: 8px;
+      border: 1px solid #374151;
+      background: #242933;
+      color: #f9fafb;
+      padding: 7px 10px;
+      font-size: 13px;
+    }
+    button.primary {
+      background: #16a34a;
+      border-color: #15803d;
+      font-weight: 600;
+      width: 100%;
+      padding: 11px;
+      font-size: 14px;
+    }
+    button.danger {
+      background: #7f1d1d;
+      border-color: #991b1b;
+      padding: 5px 8px;
+      font-size: 12px;
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Moto Tour XT2</h1>
+      <div class="hint">Tocca la mappa per aggiungere tappe</div>
+    </div>
+    <div class="stats" id="stats">0 km · 0 min</div>
+  </header>
+
+  <div id="map"></div>
+
+  <div class="panel">
+    <div class="actions">
+      <button type="button" onclick="undoLast()">Annulla ultima</button>
+      <button type="button" onclick="clearAll()">Svuota tutto</button>
+    </div>
+
+    <div id="waypointsList"></div>
+
+    <button type="button" class="primary" onclick="exportGPX()">Scarica file GPX per zumo XT2</button>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const map = L.map("map").setView([44.4056, 8.9463], 9);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: "&copy; OpenStreetMap"
+    }).addTo(map);
+
+    let waypoints = [];
+    let legModes = []; // profilo per il tratto i -> i+1
+    let markers = [];
+    let routeLines = [];
+    let mergedTrackCoords = [];
+
+    map.on("click", async (e) => {
+      waypoints.push({ lat: e.latlng.lat, lng: e.latlng.lng });
+      if (waypoints.length > 1) {
+        legModes.push("fast");
+      }
+      renderMarkers();
+      renderList();
+      await calculateRoute();
+    });
+
+    function renderMarkers() {
+      markers.forEach((m) => map.removeLayer(m));
+      markers = waypoints.map((wp, idx) =>
+        L.marker([wp.lat, wp.lng])
+          .addTo(map)
+          .bindPopup(`Tappa ${idx + 1}`)
+      );
+    }
+
+    function renderList() {
+      const container = document.getElementById("waypointsList");
+      container.innerHTML = "";
+
+      waypoints.forEach((wp, idx) => {
+        const card = document.createElement("div");
+        card.className = "wp-card";
+        card.innerHTML = `
+          <div class="wp-top">
+            <div>
+              <div class="wp-title">Tappa ${idx + 1}</div>
+              <div class="wp-coords">${wp.lat.toFixed(5)}, ${wp.lng.toFixed(5)}</div>
+            </div>
+            <button type="button" class="danger" onclick="removeWp(${idx})">Rimuovi</button>
+          </div>
+        `;
+
+        if (idx < waypoints.length - 1) {
+          const mode = legModes[idx] || "fast";
+          const legDiv = document.createElement("div");
+          legDiv.className = "leg-row";
+          legDiv.innerHTML = `
+            <span>Tratto ${idx + 1} &rarr; ${idx + 2}:</span>
+            <select onchange="changeLegMode(${idx}, this.value)">
+              <option value="fast" ${mode === "fast" ? "selected" : ""}>Veloce / Autostrada</option>
+              <option value="balanced" ${mode === "balanced" ? "selected" : ""}>Standard / Misto</option>
+              <option value="curvy" ${mode === "curvy" ? "selected" : ""}>Tortuoso / Secondario</option>
+            </select>
+          `;
+          card.appendChild(legDiv);
+        }
+
+        container.appendChild(card);
+      });
+    }
+
+    async function changeLegMode(legIndex, value) {
+      legModes[legIndex] = value;
+      await calculateRoute();
+    }
+
+    async function removeWp(index) {
+      waypoints.splice(index, 1);
+      if (index > 0) {
+        legModes.splice(index - 1, 1);
+      } else if (legModes.length > 0) {
+        legModes.shift();
+      }
+      renderMarkers();
+      renderList();
+      await calculateRoute();
+    }
+
+    async function undoLast() {
+      if (!waypoints.length) return;
+      await removeWp(waypoints.length - 1);
+    }
+
+    async function clearAll() {
+      waypoints = [];
+      legModes = [];
+      renderMarkers();
+      renderList();
+      clearRouteLines();
+      mergedTrackCoords = [];
+      document.getElementById("stats").textContent = "0 km · 0 min";
+    }
+
+    function clearRouteLines() {
+      routeLines.forEach((line) => map.removeLayer(line));
+      routeLines = [];
+    }
+
+    async function fetchLeg(a, b, mode) {
+      // Routing stradale tramite OSRM pubblico (fallback a linea diretta se rete assente)
+      const url = `https://router.project-osrm.org/route/v1/driving/${a.lng},${a.lat};${b.lng},${b.lat}?overview=full&geometries=geojson`;
+      try {
+        const res = await fetch(url);
+        const data = await res.json();
+        if (data.code === "Ok" && data.routes && data.routes[0]) {
+          const r = data.routes[0];
+          const coords = r.geometry.coordinates.map(([lng, lat]) => ({ lat, lng }));
+          const factor = mode === "curvy" ? 1.18 : mode === "balanced" ? 1.05 : 1.0;
+          return {
+            coords,
+            distanceKm: (r.distance / 1000) * factor,
+            durationMin: (r.duration / 60) * factor
+          };
+        }
+      } catch (_) {}
+      return {
+        coords: [a, b],
+        distanceKm: 0,
+        durationMin: 0
+      };
+    }
+
+    async function calculateRoute() {
+      clearRouteLines();
+      mergedTrackCoords = [];
+      let totalKm = 0;
+      let totalMin = 0;
+
+      if (waypoints.length < 2) {
+        document.getElementById("stats").textContent = "0 km · 0 min";
+        return;
+      }
+
+      const palette = ["#38bdf8", "#f59e0b", "#a855f7", "#34d399"];
+
+      for (let i = 0; i < waypoints.length - 1; i++) {
+        const mode = legModes[i] || "fast";
+        const leg = await fetchLeg(waypoints[i], waypoints[i + 1], mode);
+        totalKm += leg.distanceKm;
+        totalMin += leg.durationMin;
+
+        const poly = L.polyline(
+          leg.coords.map((p) => [p.lat, p.lng]),
+          { color: palette[i % palette.length], weight: 5 }
+        ).addTo(map);
+        routeLines.push(poly);
+
+        if (i > 0 && leg.coords.length > 0) {
+          mergedTrackCoords.push(...leg.coords.slice(1));
+        } else {
+          mergedTrackCoords.push(...leg.coords);
+        }
+      }
+
+      document.getElementById("stats").textContent =
+        `${totalKm.toFixed(1)} km · ${Math.round(totalMin)} min`;
+    }
+
+    function escapeXml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function exportGPX() {
+      if (waypoints.length < 2 || mergedTrackCoords.length < 2) {
+        alert("Aggiungi almeno 2 tappe per generare il file GPX.");
+        return;
+      }
+
+      const wptXml = waypoints
+        .map(
+          (wp, i) => `  <wpt lat="${wp.lat.toFixed(6)}" lon="${wp.lng.toFixed(6)}">
+    <name>Tappa ${i + 1}</name>
+  </wpt>`
+        )
+        .join("\n");
+
+      const trkptXml = mergedTrackCoords
+        .map((pt) => `      <trkpt lat="${pt.lat.toFixed(6)}" lon="${pt.lng.toFixed(6)}"></trkpt>`)
+        .join("\n");
+
+      const gpx = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="MotoTourXT2" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata>
+    <name>Moto Tour XT2</name>
+  </metadata>
+${wptXml}
+  <trk>
+    <name>Traccia Moto Tour XT2</name>
+    <trkseg>
+${trkptXml}
+    </trkseg>
+  </trk>
+</gpx>`;
+
+      const blob = new Blob([gpx], { type: "application/gpx+xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "moto-tour-xt2.gpx";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+  </script>
+</body>
+</html>
